@@ -95,7 +95,7 @@ FUNCTION "SimCuring" : Void
 
             #elapsedMin := DINT_TO_INT(#elapsedSec / 60);
             #heartbeat := DINT_TO_INT(#sec MOD 30000);
-            #roundNo := DINT_TO_INT(#sec / 43200 + 1);
+            #roundNo := DINT_TO_INT((#sec + INT_TO_DINT(#i) * 150) / 1800 + 1);
 
             CASE #i OF
             0:
