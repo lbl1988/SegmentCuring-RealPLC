@@ -1,0 +1,272 @@
+﻿{
+    S7_BlockNumber := "903";
+    S7_BlockTitle := "MLC_sim";
+    S7_Optimized := "TRUE";
+    S7_PreferredLanguage := "LAD";
+    S7_Version := "0.1"
+}
+FUNCTION "SimCuring" : Void
+    VAR_TEMP
+        tick : Time;
+        sec : DInt;
+        i : Int;
+        pos : DInt;
+        seg : Real;
+        secReal : Real;
+        st : Int;
+        elapsedSec : DInt;
+        elapsedMin : Int;
+        temp : Real;
+        hum : Real;
+        press : Real;
+        valvePct : Int;
+        heartbeat : Int;
+        roundNo : Int;
+        doorClosed : Bool;
+        fanRun : Bool;
+        valveOpen : Bool;
+    END_VAR
+
+    { S7_Language := "SCL" }
+    NETWORK
+        // 模拟传感器: 12 窑错峰 3600 s, 周期 12 h (静停120 升温180 恒温240 降温170 完成10 min)
+        #tick := TIME_TCK();
+        #sec := TIME_TO_DINT(#tick) / 1000;
+        #secReal := DINT_TO_REAL(#sec);
+
+        FOR #i := 0 TO 11 DO
+            #pos := (#sec + INT_TO_DINT(#i) * 3600) MOD 43200;
+
+            IF #pos < 7200 THEN
+                #st := 0;
+                #elapsedSec := #pos;
+                #seg := DINT_TO_REAL(#elapsedSec) / 7200.0;
+                #temp := 25.0 + 2.0 * SIN(#secReal / 600.0);
+                #hum := 60.0;
+                #press := 0.0;
+                #valvePct := 0;
+                #doorClosed := TRUE;
+                #fanRun := FALSE;
+                #valveOpen := FALSE;
+            ELSIF #pos < 18000 THEN
+                #st := 1;
+                #elapsedSec := #pos - 7200;
+                #seg := DINT_TO_REAL(#elapsedSec) / 10800.0;
+                #temp := 25.0 + 30.0 * #seg;
+                #hum := 60.0 + 35.0 * #seg;
+                #press := 0.02 + 0.03 * #seg;
+                #valvePct := REAL_TO_INT(#seg * 100.0);
+                #doorClosed := TRUE;
+                #fanRun := TRUE;
+                #valveOpen := TRUE;
+            ELSIF #pos < 32400 THEN
+                #st := 2;
+                #elapsedSec := #pos - 18000;
+                #seg := DINT_TO_REAL(#elapsedSec) / 14400.0;
+                #temp := 55.0 + 0.8 * SIN(#secReal / 300.0);
+                #hum := 95.0 + 1.0 * SIN(#secReal / 240.0);
+                #press := 0.05 + 0.002 * SIN(#secReal / 180.0);
+                #valvePct := 40 + REAL_TO_INT(5.0 * SIN(#secReal / 120.0));
+                #doorClosed := TRUE;
+                #fanRun := TRUE;
+                #valveOpen := TRUE;
+            ELSIF #pos < 42600 THEN
+                #st := 3;
+                #elapsedSec := #pos - 32400;
+                #seg := DINT_TO_REAL(#elapsedSec) / 10800.0;
+                #temp := 55.0 - 20.0 * #seg;
+                #hum := 90.0 - 20.0 * #seg;
+                #press := 0.05 * (1.0 - #seg);
+                #valvePct := 0;
+                #doorClosed := (#seg < 0.95);
+                #fanRun := (#seg < 0.5);
+                #valveOpen := FALSE;
+            ELSE
+                #st := 4;
+                #elapsedSec := #pos - 42600;
+                #temp := 35.0;
+                #hum := 70.0;
+                #press := 0.0;
+                #valvePct := 0;
+                #doorClosed := FALSE;
+                #fanRun := FALSE;
+                #valveOpen := FALSE;
+            END_IF;
+
+            #elapsedMin := DINT_TO_INT(#elapsedSec / 60);
+            #heartbeat := DINT_TO_INT(#sec MOD 30000);
+            #roundNo := DINT_TO_INT(#sec / 43200 + 1);
+
+            CASE #i OF
+            0:
+                "DB100"."室内温度" := #temp;
+                "DB100"."室内湿度" := #hum;
+                "DB100"."蒸汽压力" := #press;
+                "DB100"."当前阶段" := #st;
+                "DB100"."阶段已经运行分钟" := #elapsedMin;
+                "DB100"."配方索引" := 0;
+                "DB100"."窑门关闭" := #doorClosed;
+                "DB100"."循环风机运行" := #fanRun;
+                "DB100"."蒸汽阀开启" := #valveOpen;
+                "DB100"."故障" := FALSE;
+                "DB100"."蒸汽阀开度" := #valvePct;
+                "DB100"."心跳" := #heartbeat;
+                "DB100"."批次轮次" := #roundNo;
+            1:
+                "DB101"."室内温度" := #temp;
+                "DB101"."室内湿度" := #hum;
+                "DB101"."蒸汽压力" := #press;
+                "DB101"."当前阶段" := #st;
+                "DB101"."阶段已经运行分钟" := #elapsedMin;
+                "DB101"."配方索引" := 1;
+                "DB101"."窑门关闭" := #doorClosed;
+                "DB101"."循环风机运行" := #fanRun;
+                "DB101"."蒸汽阀开启" := #valveOpen;
+                "DB101"."故障" := FALSE;
+                "DB101"."蒸汽阀开度" := #valvePct;
+                "DB101"."心跳" := #heartbeat;
+                "DB101"."批次轮次" := #roundNo;
+            2:
+                "DB102"."室内温度" := #temp;
+                "DB102"."室内湿度" := #hum;
+                "DB102"."蒸汽压力" := #press;
+                "DB102"."当前阶段" := #st;
+                "DB102"."阶段已经运行分钟" := #elapsedMin;
+                "DB102"."配方索引" := 0;
+                "DB102"."窑门关闭" := #doorClosed;
+                "DB102"."循环风机运行" := #fanRun;
+                "DB102"."蒸汽阀开启" := #valveOpen;
+                "DB102"."故障" := FALSE;
+                "DB102"."蒸汽阀开度" := #valvePct;
+                "DB102"."心跳" := #heartbeat;
+                "DB102"."批次轮次" := #roundNo;
+            3:
+                "DB103"."室内温度" := #temp;
+                "DB103"."室内湿度" := #hum;
+                "DB103"."蒸汽压力" := #press;
+                "DB103"."当前阶段" := #st;
+                "DB103"."阶段已经运行分钟" := #elapsedMin;
+                "DB103"."配方索引" := 1;
+                "DB103"."窑门关闭" := #doorClosed;
+                "DB103"."循环风机运行" := #fanRun;
+                "DB103"."蒸汽阀开启" := #valveOpen;
+                "DB103"."故障" := FALSE;
+                "DB103"."蒸汽阀开度" := #valvePct;
+                "DB103"."心跳" := #heartbeat;
+                "DB103"."批次轮次" := #roundNo;
+            4:
+                "DB104"."室内温度" := #temp;
+                "DB104"."室内湿度" := #hum;
+                "DB104"."蒸汽压力" := #press;
+                "DB104"."当前阶段" := #st;
+                "DB104"."阶段已经运行分钟" := #elapsedMin;
+                "DB104"."配方索引" := 0;
+                "DB104"."窑门关闭" := #doorClosed;
+                "DB104"."循环风机运行" := #fanRun;
+                "DB104"."蒸汽阀开启" := #valveOpen;
+                "DB104"."故障" := FALSE;
+                "DB104"."蒸汽阀开度" := #valvePct;
+                "DB104"."心跳" := #heartbeat;
+                "DB104"."批次轮次" := #roundNo;
+            5:
+                "DB105"."室内温度" := #temp;
+                "DB105"."室内湿度" := #hum;
+                "DB105"."蒸汽压力" := #press;
+                "DB105"."当前阶段" := #st;
+                "DB105"."阶段已经运行分钟" := #elapsedMin;
+                "DB105"."配方索引" := 1;
+                "DB105"."窑门关闭" := #doorClosed;
+                "DB105"."循环风机运行" := #fanRun;
+                "DB105"."蒸汽阀开启" := #valveOpen;
+                "DB105"."故障" := FALSE;
+                "DB105"."蒸汽阀开度" := #valvePct;
+                "DB105"."心跳" := #heartbeat;
+                "DB105"."批次轮次" := #roundNo;
+            6:
+                "DB106"."室内温度" := #temp;
+                "DB106"."室内湿度" := #hum;
+                "DB106"."蒸汽压力" := #press;
+                "DB106"."当前阶段" := #st;
+                "DB106"."阶段已经运行分钟" := #elapsedMin;
+                "DB106"."配方索引" := 0;
+                "DB106"."窑门关闭" := #doorClosed;
+                "DB106"."循环风机运行" := #fanRun;
+                "DB106"."蒸汽阀开启" := #valveOpen;
+                "DB106"."故障" := FALSE;
+                "DB106"."蒸汽阀开度" := #valvePct;
+                "DB106"."心跳" := #heartbeat;
+                "DB106"."批次轮次" := #roundNo;
+            7:
+                "DB107"."室内温度" := #temp;
+                "DB107"."室内湿度" := #hum;
+                "DB107"."蒸汽压力" := #press;
+                "DB107"."当前阶段" := #st;
+                "DB107"."阶段已经运行分钟" := #elapsedMin;
+                "DB107"."配方索引" := 1;
+                "DB107"."窑门关闭" := #doorClosed;
+                "DB107"."循环风机运行" := #fanRun;
+                "DB107"."蒸汽阀开启" := #valveOpen;
+                "DB107"."故障" := FALSE;
+                "DB107"."蒸汽阀开度" := #valvePct;
+                "DB107"."心跳" := #heartbeat;
+                "DB107"."批次轮次" := #roundNo;
+            8:
+                "DB108"."室内温度" := #temp;
+                "DB108"."室内湿度" := #hum;
+                "DB108"."蒸汽压力" := #press;
+                "DB108"."当前阶段" := #st;
+                "DB108"."阶段已经运行分钟" := #elapsedMin;
+                "DB108"."配方索引" := 0;
+                "DB108"."窑门关闭" := #doorClosed;
+                "DB108"."循环风机运行" := #fanRun;
+                "DB108"."蒸汽阀开启" := #valveOpen;
+                "DB108"."故障" := FALSE;
+                "DB108"."蒸汽阀开度" := #valvePct;
+                "DB108"."心跳" := #heartbeat;
+                "DB108"."批次轮次" := #roundNo;
+            9:
+                "DB109"."室内温度" := #temp;
+                "DB109"."室内湿度" := #hum;
+                "DB109"."蒸汽压力" := #press;
+                "DB109"."当前阶段" := #st;
+                "DB109"."阶段已经运行分钟" := #elapsedMin;
+                "DB109"."配方索引" := 1;
+                "DB109"."窑门关闭" := #doorClosed;
+                "DB109"."循环风机运行" := #fanRun;
+                "DB109"."蒸汽阀开启" := #valveOpen;
+                "DB109"."故障" := FALSE;
+                "DB109"."蒸汽阀开度" := #valvePct;
+                "DB109"."心跳" := #heartbeat;
+                "DB109"."批次轮次" := #roundNo;
+            10:
+                "DB110"."室内温度" := #temp;
+                "DB110"."室内湿度" := #hum;
+                "DB110"."蒸汽压力" := #press;
+                "DB110"."当前阶段" := #st;
+                "DB110"."阶段已经运行分钟" := #elapsedMin;
+                "DB110"."配方索引" := 0;
+                "DB110"."窑门关闭" := #doorClosed;
+                "DB110"."循环风机运行" := #fanRun;
+                "DB110"."蒸汽阀开启" := #valveOpen;
+                "DB110"."故障" := FALSE;
+                "DB110"."蒸汽阀开度" := #valvePct;
+                "DB110"."心跳" := #heartbeat;
+                "DB110"."批次轮次" := #roundNo;
+            11:
+                "DB111"."室内温度" := #temp;
+                "DB111"."室内湿度" := #hum;
+                "DB111"."蒸汽压力" := #press;
+                "DB111"."当前阶段" := #st;
+                "DB111"."阶段已经运行分钟" := #elapsedMin;
+                "DB111"."配方索引" := 1;
+                "DB111"."窑门关闭" := #doorClosed;
+                "DB111"."循环风机运行" := #fanRun;
+                "DB111"."蒸汽阀开启" := #valveOpen;
+                "DB111"."故障" := FALSE;
+                "DB111"."蒸汽阀开度" := #valvePct;
+                "DB111"."心跳" := #heartbeat;
+                "DB111"."批次轮次" := #roundNo;
+            END_CASE;
+        END_FOR;
+    END_NETWORK
+END_FUNCTION

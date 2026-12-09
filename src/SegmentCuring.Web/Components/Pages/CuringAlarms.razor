@@ -1,0 +1,152 @@
+@page "/curing-alarms"
+@implements IDisposable
+@inject CuringStore Store
+@inject CuringMonitorService Curing
+@inject WebSession Session
+
+<PageTitle>养护报警 - 管片养护车间</PageTitle>
+
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <h4 class="mb-0">养护报警中心</h4>
+    <a class="btn btn-sm btn-success ms-auto" href="/curing-alarms/report" download>
+        导出养护报表 Excel
+    </a>
+</div>
+
+@if (!string.IsNullOrEmpty(_message))
+{
+    <div class="small mb-2 @(_isError ? "text-danger" : "text-success")">@_message</div>
+}
+
+<div class="panel">
+    <div class="panel-title">活动报警（@_active.Count 条）</div>
+    <table class="table table-sm">
+        <thead><tr><th>代码</th><th>窑</th><th>级别</th><th>消息</th><th>触发值</th><th>阈值</th><th>发生时间</th><th>确认</th></tr></thead>
+        <tbody>
+            @foreach (var a in _active)
+            {
+                <tr class="@(a.Level == 1 ? "row-level1" : "row-level2")">
+                    <td>@a.AlarmCode</td>
+                    <td>@a.ChamberNo</td>
+                    <td>@(a.Level == 1 ? "一级" : "二级")</td>
+                    <td>@a.Message</td>
+                    <td>@(a.TriggerValue?.ToString("F1") ?? "-")</td>
+                    <td>@(a.Threshold?.ToString("F1") ?? "-")</td>
+                    <td>@a.RaisedAt.ToLocalTime().ToString("MM-dd HH:mm:ss")</td>
+                    <td>
+                        @if (a.AckedAt is null)
+                        {
+                            <button class="btn btn-sm btn-outline-primary" @onclick="() => Ack(a.Id)">确认</button>
+                        }
+                        else
+                        {
+                            <span class="small text-muted">@a.AckedBy</span>
+                        }
+                    </td>
+                </tr>
+            }
+            @if (_active.Count == 0)
+            {
+                <tr><td colspan="8" class="text-center text-muted">当前无活动报警</td></tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+<div class="panel">
+    <div class="panel-title">近 7 天历史（@_history.Count 条）</div>
+    <div class="table-scroll">
+        <table class="table table-sm">
+            <thead><tr><th>代码</th><th>窑</th><th>级别</th><th>消息</th><th>发生</th><th>恢复</th><th>确认人</th></tr></thead>
+            <tbody>
+                @foreach (var a in _history.Take(200))
+                {
+                    <tr>
+                        <td>@a.AlarmCode</td>
+                        <td>@a.ChamberNo</td>
+                        <td>@(a.Level == 1 ? "一级" : "二级")</td>
+                        <td>@a.Message</td>
+                        <td>@a.RaisedAt.ToLocalTime().ToString("MM-dd HH:mm:ss")</td>
+                        <td>@(a.ClearedAt?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "-")</td>
+                        <td>@(a.AckedBy ?? "-")</td>
+                    </tr>
+                }
+                @if (_history.Count == 0)
+                {
+                    <tr><td colspan="7" class="text-center text-muted">暂无历史报警</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private IReadOnlyList<CuringAlarmRow> _active = Array.Empty<CuringAlarmRow>();
+    private IReadOnlyList<CuringAlarmRow> _history = Array.Empty<CuringAlarmRow>();
+    private string? _message;
+    private bool _isError;
+    private PeriodicTimer? _timer;
+    private CancellationTokenSource? _cts;
+    private int _tick;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAll();
+        _cts = new CancellationTokenSource();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        _ = Loop(_cts.Token);
+    }
+
+    private async Task Loop(CancellationToken ct)
+    {
+        try
+        {
+            while (await _timer!.WaitForNextTickAsync(ct))
+            {
+                // 活动报警每 3 秒刷新；7 天历史每 30 秒刷新，避免每个客户端持续放大查询。
+                _active = await Store.QueryOpenAlarmsAsync();
+                _tick++;
+                if (_tick % 10 == 0) await RefreshHistory();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task RefreshAll()
+    {
+        _active = await Store.QueryOpenAlarmsAsync();
+        await RefreshHistory();
+    }
+
+    private async Task RefreshHistory()
+    {
+        _history = await Store.QueryAlarmsAsync(
+            DateTimeOffset.UtcNow.AddDays(-7), DateTimeOffset.UtcNow);
+    }
+
+    private async Task Ack(long id)
+    {
+        try
+        {
+            AuthService.Require(Session.Current, Permission.AcknowledgeAlarm);
+            var user = Session.Current!.UserName;
+            await Store.AckAlarmAsync(id, user, DateTimeOffset.UtcNow);
+            _message = $"报警 #{id} 已由 {user} 确认。";
+            _isError = false;
+            await RefreshAll();
+        }
+        catch (Exception ex)
+        {
+            _message = ex.Message;
+            _isError = true;
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _timer?.Dispose();
+    }
+}
