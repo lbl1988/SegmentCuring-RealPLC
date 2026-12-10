@@ -1,0 +1,6 @@
+# EPLAN 图纸工程（eplan/ 子目录）为二进制数据库，必须走 Git LFS
+eplan/*.elk     filter=lfs diff=lfs merge=lfs -text
+eplan/*.edb/**  filter=lfs diff=lfs merge=lfs -text
+
+# 图纸 PDF 按二进制普通对象提交，便于网页直接查看
+eplan/**/*.pdf  -text
