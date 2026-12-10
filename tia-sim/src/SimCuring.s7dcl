@@ -7,23 +7,41 @@
 }
 FUNCTION "SimCuring" : Void
     VAR_TEMP
+        { S7_MLC := "MLC_s01" }
         tick : Time;
+        { S7_MLC := "MLC_s02" }
         sec : DInt;
+        { S7_MLC := "MLC_s03" }
         i : Int;
+        { S7_MLC := "MLC_s04" }
         pos : DInt;
+        { S7_MLC := "MLC_s05" }
         seg : Real;
+        { S7_MLC := "MLC_s06" }
         secReal : Real;
+        { S7_MLC := "MLC_s07" }
         st : Int;
+        { S7_MLC := "MLC_s08" }
         elapsedSec : DInt;
+        { S7_MLC := "MLC_s09" }
         elapsedMin : Int;
+        { S7_MLC := "MLC_s10" }
         temp : Real;
+        { S7_MLC := "MLC_s11" }
         hum : Real;
+        { S7_MLC := "MLC_s12" }
         press : Real;
+        { S7_MLC := "MLC_s13" }
         valvePct : Int;
+        { S7_MLC := "MLC_s14" }
         heartbeat : Int;
+        { S7_MLC := "MLC_s15" }
         roundNo : Int;
+        { S7_MLC := "MLC_s16" }
         doorClosed : Bool;
+        { S7_MLC := "MLC_s17" }
         fanRun : Bool;
+        { S7_MLC := "MLC_s18" }
         valveOpen : Bool;
     END_VAR
 
@@ -34,6 +52,25 @@ FUNCTION "SimCuring" : Void
         #sec := TIME_TO_DINT(#tick) / 1000;
         #secReal := DINT_TO_REAL(#sec);
 
+        // ============================================================
+        // FOR 循环算法说明(每次扫描一次性刷新 12 座窑):
+        // 1) #pos = (系统秒数 + 窑号#i * 3600) MOD 43200,
+        //    即每座窑相位错开 1 h, 共同循环 12 h (43200 s) 工艺周期,
+        //    任意时刻 12 座窑都处于不同阶段(错峰)。
+        // 2) 按 #pos 落入的窗口划分 5 个阶段(合计 720 min, 与 .NET 配方一致):
+        //    0 ~ 7200 s    (静停 120 min): 温度≈25 °C 环境波动, 关门, 无蒸汽
+        //    7200 ~ 18000 s (升温 180 min): 温度 25→55, 湿度 60→95,
+        //                   压力 0.02→0.05 MPa, 阀门开度随进度增大
+        //    18000 ~ 32400 s(恒温 240 min): 55±0.8 °C 正弦微波动, 阀门约 40 %
+        //    32400 ~ 42600 s(降温 170 min): 温度 55→35, 湿度 90→70,
+        //                   末段 #seg>0.5 停风机、#seg≥0.95 开门
+        //    42600 ~ 43200 s(完成 10 min): 35 °C / 70 %, 门、风机、阀门全停
+        // 3) #seg = 进入当前阶段的归一化进度(0.0~1.0),
+        //    阶段内直线轨迹用 #seg 线性插值, SIN 项模拟传感器波动。
+        // 4) 循环体末尾用 CASE #i 把本窑结果写入对应 DB10x
+        //    (DB100 + #i), 配方索引按窑号奇偶 0/1 交替,
+        //    心跳 #sec MOD 30000 每 30000 s 归零循环。
+        // ============================================================
         FOR #i := 0 TO 11 DO
             #pos := (#sec + INT_TO_DINT(#i) * 3600) MOD 43200;
 

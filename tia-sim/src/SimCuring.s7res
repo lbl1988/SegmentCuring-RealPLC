@@ -1,3 +1,39 @@
 ﻿MultiLingualTexts:
   - id: MLC_sim
     zh-CN: 养护窑传感器模拟
+  - id: MLC_s01
+    zh-CN: 系统运行毫秒计时(TIME_TCK)
+  - id: MLC_s02
+    zh-CN: 系统运行总秒数(CPU 启动起算)
+  - id: MLC_s03
+    zh-CN: 循环变量——窑号 0~11, 对应 DB100~DB111
+  - id: MLC_s04
+    zh-CN: 本窑在 12 h 周期内的进度秒数(0~43199)
+  - id: MLC_s05
+    zh-CN: 当前阶段进度(0.0~1.0)
+  - id: MLC_s06
+    zh-CN: sec 的浮点值, 供 SIN 运算
+  - id: MLC_s07
+    zh-CN: 当前阶段(0静停 1升温 2恒温 3降温 4完成)
+  - id: MLC_s08
+    zh-CN: 当前阶段已运行秒数
+  - id: MLC_s09
+    zh-CN: 当前阶段已运行分钟数
+  - id: MLC_s10
+    zh-CN: 模拟室内温度 °C
+  - id: MLC_s11
+    zh-CN: 模拟室内湿度 %
+  - id: MLC_s12
+    zh-CN: 模拟蒸汽压力 MPa
+  - id: MLC_s13
+    zh-CN: 模拟蒸汽阀开度 %
+  - id: MLC_s14
+    zh-CN: 模拟心跳计数(0~29999 循环)
+  - id: MLC_s15
+    zh-CN: 模拟批次轮次(用于结批演示)
+  - id: MLC_s16
+    zh-CN: 模拟窑门关闭信号
+  - id: MLC_s17
+    zh-CN: 模拟循环风机运行信号
+  - id: MLC_s18
+    zh-CN: 模拟蒸汽阀开启信号
