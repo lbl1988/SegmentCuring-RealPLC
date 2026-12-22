@@ -4,7 +4,6 @@
 
 默认端口 **8090**（可通过 `PORT` 环境变量覆盖）。
 
-**线上演示地址**：<https://segment-curing.onrender.com>
 
 ---
 
