@@ -7,7 +7,7 @@
 <p class="text-muted small">每片管片在出窑后生成档案：所属批次、养护窑、入/出窑时间、峰值温度、累计时长。</p>
 
 <div class="panel">
-    <div class="d-flex gap-2 mb-3">
+    <div class="d-flex flex-wrap gap-2 mb-3">
         <input class="form-control" style="max-width:340px" placeholder="输入管片编号精确查询，如 01-B0001-01"
                @bind="_keyword" @bind:event="oninput" />
         <button class="btn btn-primary" @onclick="Search">查询</button>
@@ -22,12 +22,12 @@
 
     @if (_detail is not null)
     {
-        <div class="panel-title">档案详情：@_detail.SegmentNo</div>
+        <div class="panel-title">档案详情 · @_detail.SegmentNo</div>
         <div class="card-row">
             <div class="metric-card"><div class="metric-title">批次号</div><div class="fw-bold">@_detail.BatchNo</div></div>
             <div class="metric-card"><div class="metric-title">养护窑</div><div class="fw-bold">@_detail.ChamberNo</div></div>
             <div class="metric-card"><div class="metric-title">规格</div><div class="fw-bold">@_detail.Spec</div></div>
-            <div class="metric-card"><div class="metric-title">状态</div><div class="fw-bold text-success">@_detail.Status</div></div>
+            <div class="metric-card"><div class="metric-title">状态</div><div class="fw-bold @(_detail.Status == "合格" ? "text-success" : "text-warning")">@_detail.Status</div></div>
         </div>
         <div class="card-row">
             <div class="metric-card"><div class="metric-title">入窑时间</div><div>@_detail.InAt.ToLocalTime().ToString("MM-dd HH:mm:ss")</div></div>
@@ -35,6 +35,16 @@
             <div class="metric-card"><div class="metric-title">峰值温度</div><div>@(_detail.PeakTemp?.ToString("F1") ?? "-") ℃</div></div>
             <div class="metric-card"><div class="metric-title">累计时长</div><div>@(_detail.TotalMinutes?.ToString() ?? "-") min</div></div>
             <div class="metric-card"><div class="metric-title">推定强度</div><div>@(_detail.StrengthEstimate?.ToString("F1") ?? "-") MPa</div></div>
+        </div>
+        <div class="trace-summary">
+            <b>质检与处置</b>
+            @if (_inspection is not null)
+            {
+                <span>@_inspection.Result @_inspection.DefectType @(_inspection.Confidence?.ToString("P0"))</span>
+                <span>@(_inspection.ReviewResult ?? "未人工复核")</span>
+            }
+            else { <span>暂无检测记录</span> }
+            <a class="text-info" href="@("/curing-quality?no=" + Uri.EscapeDataString(_detail.SegmentNo))">查看质检记录 ›</a>
         </div>
     }
 
@@ -75,16 +85,26 @@
     private IReadOnlyList<SegmentRow> _segments = Array.Empty<SegmentRow>();
     private SegmentRow? _detail;
 
-    protected override Task OnInitializedAsync() => LoadAll();
+    [SupplyParameterFromQuery(Name="no")] public string? Number { get; set; }
+    private QualityInspectionRow? _inspection;
+    protected override Task OnParametersSetAsync()
+    {
+        _keyword = Number ?? "";
+        return string.IsNullOrWhiteSpace(_keyword) ? LoadAll() : Search();
+    }
 
     private async Task LoadAll()
     {
         _message = null;
+        _keyword = "";
+        _detail = null;
         _segments = await Store.QuerySegmentsAsync(200);
     }
 
     private async Task Search()
     {
+        _detail = null;
+        _segments = Array.Empty<SegmentRow>();
         if (string.IsNullOrWhiteSpace(_keyword))
         {
             _message = "请输入管片编号。";
@@ -99,9 +119,15 @@
         }
 
         _message = null;
-        _detail = row;
+        await Select(row);
         _segments = new[] { row };
     }
 
-    private void Select(SegmentRow row) => _detail = row;
+    private async Task Select(SegmentRow row)
+    {
+        _detail = row;
+        _inspection = null;
+        var matches = await Store.QueryQualityAsync(1, segmentNo: row.SegmentNo);
+        if (_detail == row) _inspection = matches.FirstOrDefault();
+    }
 }

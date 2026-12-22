@@ -154,7 +154,7 @@ public sealed class CuringMonitorService
                 var bt = _batches[s.ChamberNo];
                 if (bt.Round != s.Round)
                 {
-                    var te = StrengthEstimator.EquivalentAgeFromRecipe(state.Recipe);
+                    var te = StrengthEstimator.EquivalentAgeFromRecipe(bt.Recipe);
                     var strength = StrengthEstimator.EstimateMpa(te);
                     var seq = _nextBatchSeq + pending.Count;
                     var newBatch = new CuringBatchRow(
@@ -167,20 +167,22 @@ public sealed class CuringMonitorService
                         PeakTemp: Math.Round(s.TempC, 1));
 
                     var rows = new List<SegmentRow>(6);
+                    var sim = _driver is CuringSimulationDriver;
+                    var end = sim ? bt.InAt.AddMinutes(bt.Recipe.TotalMinutes) : t;
+                    newBatch = newBatch with { StartedAt = end };
                     for (var k = 1; k <= 6; k++)
                     {
-                        // 累计时长 = 配方理论时长（工艺 720 min）。模拟驱动时间戳经过加速，
-                        // 真实墙钟差仅 2-3 分钟；真实 S7 驱动下时间戳为真实墙钟差 ≈ 配方时长。
+                        var segmentNo = $"{bt.BatchNo}-{k:00}";
                         rows.Add(new SegmentRow(
-                            SegmentNo: $"{newBatch.BatchNo}-{k:00}",
-                            BatchNo: newBatch.BatchNo,
+                            SegmentNo: segmentNo,
+                            BatchNo: bt.BatchNo,
                             ChamberNo: s.ChamberNo,
-                            Spec: state.Recipe.Spec,
+                            Spec: bt.Recipe.Spec,
                             InAt: bt.InAt,
-                            OutAt: t,
+                            OutAt: end,
                             PeakTemp: Math.Round(bt.Peak, 1),
-                            TotalMinutes: state.Recipe.TotalMinutes,
-                            Status: "合格",
+                            TotalMinutes: Math.Max(0, (int)Math.Round((end - bt.InAt).TotalMinutes)),
+                            Status: sim ? (segmentNo.Sum(ch => ch) % 9 == 0 ? "待复检" : "合格") : "待检测",
                             StrengthEstimate: strength));
                     }
 
@@ -190,11 +192,12 @@ public sealed class CuringMonitorService
                         NewBatch: newBatch,
                         Segments: rows,
                         EndedBatchNo: bt.BatchNo,
-                        EndedAt: t,
+                        EndedAt: end,
                         EndedPeak: Math.Round(bt.Peak, 1),
-                        NewInAt: t,
+                        NewInAt: end,
                         NewPeak: s.TempC,
-                        NewRound: s.Round));
+                        NewRound: s.Round,
+                        NewRecipe: state.Recipe));
                 }
                 else if (s.TempC > bt.Peak)
                 {
@@ -225,7 +228,8 @@ public sealed class CuringMonitorService
             try
             {
                 await _store.SaveBatchCompletionAsync(
-                    p.NewBatch, p.Segments, p.EndedBatchNo, p.EndedAt, p.EndedPeak, ct);
+                    p.NewBatch, p.Segments, p.EndedBatchNo, p.EndedAt, p.EndedPeak, ct,
+                    simulateQuality: _driver is CuringSimulationDriver);
 
                 lock (_lock)
                 {
@@ -235,7 +239,11 @@ public sealed class CuringMonitorService
                         BatchNo = p.NewBatch.BatchNo,
                         InAt = p.NewInAt,
                         Peak = p.NewPeak,
+                        Recipe = p.NewRecipe,
                     };
+                    var chamber = _chambers.First(c => c.ChamberNo == p.ChamberNo);
+                    chamber.BatchNo = p.NewBatch.BatchNo;
+                    chamber.PeakTemp = p.NewPeak;
                     var seqNo = int.Parse(p.NewBatch.BatchNo[(p.NewBatch.BatchNo.LastIndexOf("-B", StringComparison.Ordinal) + 2)..]);
                     if (_nextBatchSeq <= seqNo) _nextBatchSeq = seqNo + 1;
                 }
@@ -265,33 +273,6 @@ public sealed class CuringMonitorService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "养护报警判定失败：{Chamber}", s.ChamberNo);
-            }
-        }
-
-        if (pending.Count > 0)
-        {
-            foreach (var seg in pending.SelectMany(p => p.Segments))
-            {
-                try
-                {
-                    // 模拟视觉检测：约 1/9 抽中"疑似缺陷"，其余合格（真实模型可改由 REST 上报）
-                    var suspicious = seg.SegmentNo.Sum(ch => ch) % 9 == 0;
-                    await _store.InsertQualityAsync(
-                        seg.SegmentNo,
-                        seg.OutAt ?? DateTimeOffset.UtcNow,
-                        suspicious ? "疑似缺陷" : "合格",
-                        suspicious ? "表面气孔" : null,
-                        suspicious ? 0.72 : 0.98,
-                        ct);
-                    if (suspicious)
-                    {
-                        await _store.UpdateSegmentStatusAsync(seg.SegmentNo, "待复检", ct);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "质检记录落库失败：{Segment}", seg.SegmentNo);
-                }
             }
         }
 
@@ -429,12 +410,15 @@ public sealed class CuringMonitorService
                 state.Progress = BuildProgress(recipe, s).ToArray();
                 state.RemainingMin = ComputeRemaining(recipe, s);
 
+                var started = _driver is CuringSimulationDriver
+                    ? s.TimestampUtc.AddMinutes(-state.Progress.Sum(p => p.ElapsedMin))
+                    : s.TimestampUtc;
                 var batch = new CuringBatchRow(
                     BatchNo: $"{s.ChamberNo}-B{_nextBatchSeq++:0000}",
                     ChamberNo: s.ChamberNo,
                     RoundNo: s.Round,
                     RecipeNo: recipe.RecipeNo,
-                    StartedAt: s.TimestampUtc,
+                    StartedAt: started,
                     EndedAt: null,
                     PeakTemp: s.TempC);
 
@@ -444,7 +428,8 @@ public sealed class CuringMonitorService
                 {
                     Round = s.Round,
                     BatchNo = batch.BatchNo,
-                    InAt = s.TimestampUtc,
+                    InAt = started,
+                    Recipe = recipe,
                     Peak = s.TempC,
                 };
                 state.BatchNo = batch.BatchNo;
@@ -584,6 +569,7 @@ public sealed class CuringMonitorService
 
     private sealed class BatchTracker
     {
+        public required CuringRecipe Recipe { get; init; }
         public int Round { get; set; } = 1;
         public string BatchNo { get; set; } = "";
         public DateTimeOffset InAt { get; set; }
@@ -599,5 +585,6 @@ public sealed class CuringMonitorService
         double EndedPeak,
         DateTimeOffset NewInAt,
         double NewPeak,
-        int NewRound);
+        int NewRound,
+        CuringRecipe NewRecipe);
 }
