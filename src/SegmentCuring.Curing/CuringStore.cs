@@ -365,7 +365,8 @@ public sealed class CuringStore
         string? endedBatchNo,
         DateTimeOffset endedAt,
         double endedPeak,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool simulateQuality = false)
     {
         await using var conn = await OpenAsync(ct);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
@@ -432,7 +433,14 @@ public sealed class CuringStore
                 pTm.Value = (object?)s.TotalMinutes ?? DBNull.Value;
                 pSt.Value = s.Status;
                 pSe.Value = (object?)s.StrengthEstimate ?? DBNull.Value;
-                await cmd.ExecuteNonQueryAsync(ct);
+                var inserted = await cmd.ExecuteNonQueryAsync(ct);
+                if (simulateQuality && inserted == 1)
+                {
+                    var suspect = s.Status == "待复检";
+                    await InsertInspectionAsync(conn, tx, s.SegmentNo, endedAt,
+                        suspect ? "疑似缺陷" : "合格", suspect ? "表面气孔" : null,
+                        suspect ? 0.72 : 0.98, ct);
+                }
             }
         }
 
@@ -590,7 +598,28 @@ public sealed class CuringStore
         string? defectType, double? confidence, CancellationToken ct = default)
     {
         await using var conn = await OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await InsertInspectionAsync(conn, tx, segmentNo, checkedAt, result, defectType, confidence, ct);
+        // 外部上报不能覆盖人工结论。已送检的管片必须复核后才放行。
+        await using var status = conn.CreateCommand();
+        status.Transaction = tx;
+        status.CommandText = """
+            UPDATE CuringSegment SET Status=$status WHERE SegmentNo=$no
+            AND Status IN ('待检测','待复检','待复核')
+            AND NOT EXISTS (SELECT 1 FROM QualityInspection WHERE SegmentNo=$no AND ReviewedAt IS NOT NULL)
+            """;
+        status.Parameters.AddWithValue("$no", segmentNo);
+        status.Parameters.AddWithValue("$status", result == "合格" ? "待复核" : "待复检");
+        await status.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
+    private static async Task InsertInspectionAsync(SqliteConnection conn, SqliteTransaction tx,
+        string segmentNo, DateTimeOffset checkedAt, string result, string? defectType,
+        double? confidence, CancellationToken ct)
+    {
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO QualityInspection(SegmentNo,CheckedAt,Result,DefectType,Confidence)
             VALUES ($n,$at,$r,$d,$c)
@@ -604,14 +633,15 @@ public sealed class CuringStore
     }
 
     public async Task<IReadOnlyList<QualityInspectionRow>> QueryQualityAsync(
-        int limit = 200, CancellationToken ct = default)
+        int limit = 200, CancellationToken ct = default, string? segmentNo = null)
     {
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT Id,SegmentNo,CheckedAt,Result,DefectType,Confidence,ReviewedBy,ReviewedAt,ReviewResult
-            FROM QualityInspection ORDER BY CheckedAt DESC LIMIT $l
-            """;
+            FROM QualityInspection
+            """ + (segmentNo is null ? "" : " WHERE SegmentNo=$segment") + " ORDER BY CheckedAt DESC, Id DESC LIMIT $l";
+        if (segmentNo is not null) cmd.Parameters.AddWithValue("$segment", segmentNo);
         cmd.Parameters.AddWithValue("$l", limit);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         var list = new List<QualityInspectionRow>();
@@ -634,7 +664,7 @@ public sealed class CuringStore
     /// <summary>人工复核质检结果：更新最新结论，同时追加一条不可篡改的复核流水（保留改判历史）。</summary>
     public async Task ReviewQualityAsync(
         long id, string segmentNo, string user, DateTimeOffset at, string reviewResult,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? expectedResult = null)
     {
         await using var conn = await OpenAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -644,13 +674,31 @@ public sealed class CuringStore
             update.Transaction = (SqliteTransaction)tx;
             update.CommandText = """
                 UPDATE QualityInspection SET ReviewedBy=$u, ReviewedAt=$at, ReviewResult=$rr
-                WHERE Id=$id
+                WHERE Id=$id AND SegmentNo=$segment AND ReviewResult IS $expected
                 """;
             update.Parameters.AddWithValue("$u", user);
             update.Parameters.AddWithValue("$at", at.UtcDateTime.ToString("O"));
             update.Parameters.AddWithValue("$rr", reviewResult);
             update.Parameters.AddWithValue("$id", id);
-            await update.ExecuteNonQueryAsync(ct);
+            update.Parameters.AddWithValue("$segment", segmentNo);
+            update.Parameters.AddWithValue("$expected", (object?)expectedResult ?? DBNull.Value);
+            if (await update.ExecuteNonQueryAsync(ct) != 1)
+                throw new InvalidOperationException("检测记录已变化，请刷新后重试。");
+        }
+
+        await using (var archive = conn.CreateCommand())
+        {
+            archive.Transaction = (SqliteTransaction)tx;
+            archive.CommandText = "UPDATE CuringSegment SET Status=$status WHERE SegmentNo=$segment";
+            archive.Parameters.AddWithValue("$segment", segmentNo);
+            archive.Parameters.AddWithValue("$status", reviewResult switch
+            {
+                "放行" => "合格",
+                "退回返工" => "返工",
+                _ => throw new ArgumentException("未知复核结论", nameof(reviewResult))
+            });
+            if (await archive.ExecuteNonQueryAsync(ct) != 1)
+                throw new InvalidOperationException("未找到管片档案，请核对管片编号。");
         }
 
         await using (var log = conn.CreateCommand())
@@ -673,14 +721,15 @@ public sealed class CuringStore
 
     /// <summary>复核流水（按时间倒序），用于页面展示与导出。</summary>
     public async Task<IReadOnlyList<QualityReviewLogRow>> QueryQualityReviewLogsAsync(
-        int limit = 2000, CancellationToken ct = default)
+        int limit = 2000, CancellationToken ct = default, string? segmentNo = null)
     {
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT Id, InspectionId, SegmentNo, ReviewedBy, ReviewedAt, ReviewResult
-            FROM QualityReviewLog ORDER BY Id DESC LIMIT $l
-            """;
+            FROM QualityReviewLog
+            """ + (segmentNo is null ? "" : " WHERE SegmentNo=$segment") + " ORDER BY Id DESC LIMIT $l";
+        if (segmentNo is not null) cmd.Parameters.AddWithValue("$segment", segmentNo);
         cmd.Parameters.AddWithValue("$l", limit);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         var list = new List<QualityReviewLogRow>();

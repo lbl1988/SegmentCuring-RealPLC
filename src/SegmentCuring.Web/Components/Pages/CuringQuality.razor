@@ -5,20 +5,22 @@
 <PageTitle>质检复核 - 管片养护车间</PageTitle>
 
 <h4>AI 质检与人工复核</h4>
-<p class="text-muted small">
-    出窑后自动生成视觉检测记录（约 1/9 抽中"疑似缺陷"）。真实 AI 模型可通过
-    <code>POST /api/curing/quality</code> 上报结果，由质检员在此复核放行或退回返工。
-</p>
+<p class="text-muted small">核对检测结果和缺陷类型，选择放行或退回返工。点击管片编号可查养护档案。</p>
+<div class="d-flex flex-wrap gap-2 mb-3">
+    <input class="form-control" style="max-width:300px" aria-label="管片编号" placeholder="按管片编号精确查询" @bind="_search" @bind:event="oninput" />
+    <button class="btn btn-primary" @onclick="Filter">查询</button>
+    <button class="btn btn-outline-info" @onclick="Reset">全部记录</button>
+</div>
 
 @if (!string.IsNullOrEmpty(_message))
 {
-    <div class="alert alert-success py-2 small">@_message</div>
+    <div class="alert @(_error ? "alert-warning" : "alert-success") py-2 small">@_message</div>
 }
 
 <div class="card-row mb-3">
     <div class="metric-card"><div class="metric-title">检测总数</div><div class="metric-value">@_all.Count</div></div>
     <div class="metric-card"><div class="metric-title">疑似缺陷</div><div class="metric-value text-danger">@_all.Count(q => q.Result != "合格")</div></div>
-    <div class="metric-card"><div class="metric-title">待复核</div><div class="metric-value">@_all.Count(q => q.Result != "合格" && q.ReviewedAt is null)</div></div>
+    <div class="metric-card"><div class="metric-title">待复核</div><div class="metric-value">@_all.Count(q => q.ReviewedAt is null)</div></div>
     <div class="metric-card"><div class="metric-title">已放行</div><div class="metric-value text-success">@_all.Count(q => q.ReviewResult == "放行")</div></div>
 </div>
 
@@ -37,7 +39,7 @@
                 @foreach (var q in _all)
                 {
                     <tr class="@(q.Result != "合格" ? "row-level2" : "")">
-                        <td>@q.SegmentNo</td>
+                        <td><a class="text-info" href="@("/segments?no=" + Uri.EscapeDataString(q.SegmentNo))">@q.SegmentNo</a></td>
                         <td>@q.CheckedAt.ToLocalTime().ToString("MM-dd HH:mm:ss")</td>
                         <td class="@(q.Result != "合格" ? "text-danger fw-bold" : "text-success")">@q.Result</td>
                         <td>@(q.DefectType ?? "-")</td>
@@ -102,12 +104,23 @@
     /// <summary>改判会留下流水，限制为工程师/管理员。</summary>
     private bool CanReReview => Session.Current?.Role is UserRole.Engineer or UserRole.Admin;
 
-    protected override Task OnInitializedAsync() => Load();
+    [SupplyParameterFromQuery(Name="no")] public string? Number { get; set; }
+    private string _search = "";
+    private string? _filter;
+    private bool _error;
+    protected override Task OnParametersSetAsync() { _search = Number ?? ""; return Filter(); }
+    private Task Reset() { _search = ""; return Filter(); }
+    private Task Filter()
+    {
+        _message = null;
+        _filter = string.IsNullOrWhiteSpace(_search) ? null : _search.Trim();
+        return Load();
+    }
 
     private async Task Load()
     {
-        _all = await Store.QueryQualityAsync(300);
-        var logs = await Store.QueryQualityReviewLogsAsync(3000);
+        _all = await Store.QueryQualityAsync(300, segmentNo: _filter);
+        var logs = await Store.QueryQualityReviewLogsAsync(3000, segmentNo: _filter);
         _logs = logs
             .GroupBy(l => l.InspectionId)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<QualityReviewLogRow>)g.ToList());
@@ -121,10 +134,15 @@
         AuthService.Require(Session.Current, Permission.View);
         var user = Session.Current!.UserName;
         var result = pass ? "放行" : "退回返工";
-        await Store.ReviewQualityAsync(id, segmentNo, user, DateTimeOffset.UtcNow, result);
-        // 质检结论回写管片档案状态，避免"疑似缺陷"与"合格"两处口径矛盾。
-        await Store.UpdateSegmentStatusAsync(segmentNo, pass ? "合格" : "返工");
-        _message = $"检测 #{id} 已由 {user} 判定为{result}，复核流水已记录。";
+        var row = _all.Single(q => q.Id == id);
+        if (!CanReview || (row.ReviewedAt is not null && !CanReReview)) return;
+        try
+        {
+            await Store.ReviewQualityAsync(id, segmentNo, user, DateTimeOffset.UtcNow, result, expectedResult: row.ReviewResult);
+            _error = false;
+            _message = $"{segmentNo} 已{result}，管片档案与复核流水已同步。";
+        }
+        catch (InvalidOperationException ex) { _message = ex.Message; _error = true; }
         await Load();
     }
 }
